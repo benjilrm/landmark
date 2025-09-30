@@ -1,0 +1,63 @@
+
+```{r}
+library(terra)
+library(sf)
+library(tidyverse)
+```
+
+```{r}
+crs = 4326
+crs_terra = paste("ESPG:", crs, sep = "")
+```
+
+
+```{r}
+# Load the corrupted polygon
+landmark <- st_transform(st_read("Raw data/Landmark data/Indigenous_comm_lands_v202411/CommunityLevelData_poly_202411.shp"), crs)%>%
+  mutate(recognition = ifelse(Form_Rec == "Acknowledged by govt" & Doc_Status == "Documented", 1, 0))%>%
+  vect()
+
+library(tmap)
+tmap_mode(mode = "plot")
+tm_shape(landmark)+
+  tm_polygons()
+
+plot(landmark)
+
+# Create a 100m-resolution raster template covering the polygon's extent
+r_template <- rast(ext(landmark), resolution = 0.0009, crs = crs(landmark))
+
+# Rasterize the polygon (1 = inside, NA = outside)
+landmark_raster <- rasterize(landmark, r_template, touches = TRUE, field = "recognition")  # `touches=TRUE` catches edges
+
+# Optional: Save the raster to disk to free memory  
+writeRaster(landmark_raster, "Processed data/Landmark processed/raster_landmark_recog_100m.tif", overwrite = TRUE)
+```
+
+```{r}
+# Load the corrupted polygon
+landmark_indic = project(vect("Raw data/Landmark data/Indicative_v202411/Indicative_comm_poly_202411.shp"), crs_terra)
+garnett = project(vect("Processed data/Landmark processed/landmark_garnett_all_merged.shp"), crs_terra)
+
+
+# Combine extents (covers all layers)
+combined_ext <- ext(landmark) |> extend(ext(landmark_indic)) |> extend(ext(garnett))
+combined_ext = union(ext(landmark), ext(landmark_indic))%>% union(ext(garnett))
+combined_ext = ext(landmark, landmark_indic)
+
+combined_ext
+
+# Set resolution (e.g., 100m)
+r_template = rast(combined_ext, resolution = 100)
+
+# Rasterize each layer (1 = present, NA = absent)
+recog_raster <- rasterize(landmark, r_template, touches = TRUE, background = 0)
+indic_raster <- rasterize(landmark_indic, r_template, touches = TRUE, background = 0)
+garnett_raster <- rasterize(garnett, r_template, touches = TRUE, background = 0)
+
+raster_combined = any(recog_raster, indic_raster, garnett_raster)
+
+# Optional: Save the raster to disk to free memory  
+writeRaster(raster_combined, "Processed data/Landmark processed/raster_all_100m.tif", overwrite = TRUE)
+```
+

@@ -209,7 +209,9 @@ rm(adm1s_full)
 Visualisation of study adm1s
 ```{r, eval = F}
 tm_shape(adm1s_filtered)+
-  tm_polygons(col = "coral", alpha = 0.5)
+  tm_polygons(col = "coral", alpha = 0.5)+
+  tm_shape(usgs_deposits)+
+  tm_dots()
 
 nrow(adm1s_filtered)
 length(unique(adm1s_filtered$geonunit))
@@ -461,6 +463,9 @@ test = all_sampling_pts %>%
     # dist_to_nearest_mine_km = pmin(dist_to_maus_km, dist_to_snp_km),
     # dist_to_usgs_km = as.numeric(st_distance(geometry, usgs_deposits$geom[st_nearest_feature(geometry, usgs_deposits)], by_element = TRUE)) / 1000,
     # dist_to_mine_or_deposit_km = pmin(dist_to_nearest_mine_km, dist_to_usgs_km))
+
+test = test%>%
+  mutate(dist_to_usgs_km = as.numeric(st_distance(geom, usgs_deposits$geom[st_nearest_feature(geom, usgs_deposits)], by_element = TRUE)) / 1000)
 ```
 
 Post-processing with ArcGIS
@@ -488,6 +493,8 @@ Robustness check excluding Maus mines from possible matches
 ```{r}
 test = test%>%
   filter(dataset == "snp" | stratum == "non-mine")
+
+table(test$indigenous)
 ```
 
 
@@ -516,8 +523,10 @@ match_all = matchit(
   indigenous ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
   data = test,
   method = "nearest",
-  caliper = 0.1,
+  caliper = 0.2,
   exact = ~ adm1_id)
+
+match_all
 
 #Robustness check of excluding garnett
 match_all_no_garnett = matchit(
@@ -554,14 +563,14 @@ load("match_recog_indig.Rdata")
 3) Mines in areas where we have unrecognised Indigenous territories
 ```{r}
 match_unrecog_mine = matchit(
-  stratum_mine ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
+  stratum_mine ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected + dist_to_usgs_km,
   data = test%>%filter(landmark_community == 1 & !is.na(treatment_unrecog)),
   method = "nearest",
   exact = ~ adm1_id,
   caliper = 0.1)
 
 match_unrecog = matchit(
-  treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
+  treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected + dist_to_usgs_km,
   data = test%>%filter(landmark_community == 1 & !is.na(treatment_unrecog)),
   method = "nearest",
   exact = ~ adm1_id,
@@ -615,9 +624,7 @@ plot_balance <- function(match_data, threshold = 0.1) {
     theme_classic() +
     labs(
       x = "Standardized Mean Difference",
-      y = "Covariates"
-    )
-}
+      y = "Covariates")}
 ```
 
 Create balance plots
@@ -643,6 +650,15 @@ cat("\n", "% of mines successfully matched:", round(nrow(match_all_df%>%filter(s
 match_all_mine
 match_all_mine_df <- match.data(match_all_mine)
 cat("\n", "% of mines successfully matched:", round(nrow(match_all_mine_df%>%filter(stratum == "mine"))/nrow(test%>%filter(stratum == "mine"))*100, 1))
+
+summary(match_all_mine)
+
+match_all_mine_df %>%
+  group_by(stratum_mine) %>%
+  summarise(across(c(road_density, pop_density, dist_water, forest_cover, 
+                    cropland_cover, protected, indigenous),
+                  list(mean = mean, sd = sd, n = ~sum(!is.na(.))),
+                  .names = "{.col}_{.fn}"))
 ```
 Match on indigenous: 2918 matched points from original dataset of 10509, 25% of mines successfully matched
 Match on mine: 4404 matched points from original dataset of 10509, 63% of mines successfully matched
@@ -650,6 +666,14 @@ Match on mine: 4404 matched points from original dataset of 10509, 63% of mines 
 Match for recognised lands:
 ```{r}
 match_recog_mine_df <- match.data(match_recog_mine)
+
+match_recog_mine_df %>%
+  group_by(stratum_mine) %>%
+  summarise(across(c(road_density, pop_density, dist_water, forest_cover, 
+                    cropland_cover, protected, treatment_recog),
+                  list(mean = mean, sd = sd, n = ~sum(!is.na(.))),
+                  .names = "{.col}_{.fn}"))
+
 
 
 match_recog_df <- match.data(match_recog)
@@ -731,12 +755,6 @@ coeftest(model_base, vcov = vcovCL(model_base, cluster = ~ geonunit)) # Clustere
 mcnemar.test(table(match_all_df$stratum_mine, match_all_df$indigenous))
 chisq.test(match_all_df$stratum_mine, match_all_df$indigenous)
 
-summary(feglm(indigenous ~ stratum_mine + road_density + pop_density +
-                forest_cover + cropland_cover + protected | geonunit,
-              cluster = "geonunit",
-              data = match_all_df,
-              family = "binomial"))
-
 summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
               cluster = "geonunit",
               data = match_all_df,
@@ -750,6 +768,18 @@ summary(feglm(stratum_mine ~ landmark_no_garnett + road_density + pop_density + 
 Match okay? 1402 of 5160 points in Indigenous territories. 
 
 Overall, mines are less likely to be on Indigenous territories, compared to the counterfactual of 'non-mines'. Robust to clustering and not clustering standard errors. Also to McNemar's test
+
+
+```{r}
+match_all_mine_df <- match.data(match_all_mine)
+
+summary(feglm(indigenous ~ stratum_mine + road_density + pop_density +
+                forest_cover + cropland_cover + protected | geonunit,
+              cluster = "geonunit",
+              data = match_all_mine_df,
+              family = "binomial"))
+```
+
 
 ```{r}
 table(match_all_df$recognised)
@@ -789,22 +819,11 @@ match_recog_df <- match.data(match_recog)
 table(match_recog_df$treatment_recog)
 table(match_recog_df$stratum)
 
-model_recog = glm(
+summary(glm(
   treatment_recog ~ stratum_mine + road_density + pop_density + 
                 forest_cover + cropland_cover + protected + factor(geonunit),
   data = match_recog_df,
-  family = binomial())
-
-summary(model_recog)
-
-# Clustered SEs by ADM1
-coeftest(model_recog, vcov = vcovCL(model_recog, cluster = ~ geonunit))
-
-summary(feglm(treatment_recog ~ stratum_mine + road_density + pop_density +
-                forest_cover + cropland_cover + protected | geonunit,
-  data = match_recog_df,
-  cluster = "geonunit",
-  family = "binomial"))
+  family = binomial()))
 
 summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
   data = match_recog_df,
@@ -818,6 +837,17 @@ summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + fore
 ```
 567 of 2576 observations are on recognised territories.
 
+```{r}
+match_recog_mine_df <- match.data(match_recog_mine)
+
+summary(feglm(treatment_recog ~ stratum_mine + road_density + pop_density +
+                forest_cover + cropland_cover + protected | geonunit,
+  data = match_recog_mine_df,
+  cluster = "geonunit",
+  family = "binomial"))
+```
+
+
 ## Unrecognised
 Unrecognised lands vs non-Indigenous lands
 ```{r}
@@ -826,28 +856,14 @@ match_unrecog_df <- match.data(match_unrecog)
 table(match_unrecog_df$treatment_unrecog)
 table(match_unrecog_df$stratum)
 
-model_unrecog = glm(
+summary(glm(
   treatment_unrecog ~ stratum_mine + road_density + pop_density + 
                 forest_cover + cropland_cover + protected,
   data = match_unrecog_df,
-  family = binomial())
-
-summary(model_unrecog)
-
-#coeftest(model_unrecog, vcov = vcovCL(model_unrecog, cluster = ~ geonunit)) # Clustered SEs by ADM1
+  family = binomial()))
 
 # Run McNemar's test
 mcnemar.test(table(match_unrecog_df$treatment_unrecog, match_unrecog_df$stratum_mine))
-#chisq.test(match_unrecog_df$stratum_mine, match_unrecog_df$treatment_unrecog)
-
-summary(feglm(
-  treatment_unrecog ~ stratum_mine + road_density + pop_density +  
-                forest_cover + cropland_cover + protected | geonunit,
-  data = match_unrecog_df,
-  family = binomial(),
-  cluster = ~geonunit))
-
-match_unrecog_df%>%data.frame()
 
 summary(feglm(
   stratum_mine ~ treatment_unrecog + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
@@ -857,6 +873,16 @@ summary(feglm(
 ```
 161 of 1579 observations on unrecognised territories. 
 
+```{r}
+match_unrecog_mine_df <- match.data(match_unrecog_mine)
+
+summary(feglm(
+  treatment_unrecog ~ stratum_mine + road_density + pop_density +  
+                forest_cover + cropland_cover + protected | geonunit,
+  data = match_unrecog_mine_df,
+  family = binomial(),
+  cluster = ~geonunit))
+```
 
 
 
