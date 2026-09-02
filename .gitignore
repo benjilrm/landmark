@@ -4,5 +4,4 @@
 *.RData
 .Ruserdata
 
-Raw data/
-Processed data/
+Data/

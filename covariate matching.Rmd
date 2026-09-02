@@ -19,13 +19,14 @@ suppressPackageStartupMessages({
   library(lmtest)
   library(rmapshaper) # Spatial processing
   library(fixest) # fixed effects regression
+  library(here)
   })})
 ```
 
 Settings and universal variables
 ```{r}
 tmap_mode(mode = "view")
-tmap_options(check.and.fix = TRUE)
+#tmap_options(check.and.fix = TRUE)
 
 mine_buffer = 2500
 
@@ -43,7 +44,10 @@ set.seed(1236)
 
 ## Covariates
 
-Road density
+### Road density
+
+GRIP global roads database downloaded from [here](https://www.globio.info/download-grip-dataset)
+"Total density, all types combined"
 ```{r}
 road_density_raw = rast("Raw data/Covariates/Road access/GRIP4_density_total/grip4_total_dens_m_km2.asc")
 road_density = log(road_density_raw + 0.001)
@@ -51,17 +55,20 @@ road_density = log(road_density_raw + 0.001)
 rm(road_density_raw)
 ```
 
-Distance to water
+### Distance to water
+
+World Distance to Water downloaded from [ArcGIS](https://www.arcgis.com/home/item.html?id=c33ffc55d2014ff4a39de50100bc0a86)
+Opened and processed in ArcGIS Pro 
 ```{r}
 dist_to_water = mean(rast("Raw data/Covariates/Distance to water/distance_to_water_reprojected.tif"))
 ```
 
-Nightlights
+### Nightlights
 ```{r}
 nightlights = rast("Raw data/Covariates/Nightlights/VNL_npp_2024_global_vcmslcfg_v2_c202502261200.average_masked.dat.tif/VNL_npp_2024_global_vcmslcfg_v2_c202502261200.average_masked.dat.tif")
 ```
 
-Protected areas
+### Protected areas
 ```{r, eval = F}
 protected_areas_full = st_read("Raw data/Covariates/Protected areas/protected_areas_study_area_full.shp")%>%
   filter(st_is_valid(geometry))
@@ -70,7 +77,10 @@ protected_areas = rast("Raw data/Covariates/Protected areas/protected.tif")
 protected_areas[is.na(protected_areas)] = 0
 ```
 
-Land cover
+### Land cover
+
+[MODIS/Terra+Aqua Land Cover Type Yearly L3 Global 0.05Deg CMG V061](https://www.earthdata.nasa.gov/data/catalog/lpcloud-mcd12c1-061) downloaded from [EarthData Search page](https://search.earthdata.nasa.gov/search/granules?p=C2484078896-LPCLOUD&pg[0][v]=f&pg[0][gsk]=-start_date)
+Jan 1, 2024 - Dec 31, 2024
 ```{r}
 land_cover_path = "Raw data/Covariates/Land cover/MCD12C1.A2023001.061.2024251212901.hdf"
 #gdal_subdatasets(land_cover_path)
@@ -88,28 +98,34 @@ rm(land_cover)
 rm(water)
 ```
 
-USGS ECM deposits
+### USGS ECM deposits
 ```{r}
-usgs_deposits = st_transform(st_read("Processed data/Mines/usgs_deposits_filtered.gpkg"), crs)
+usgs_deposits = st_transform(st_read(here("Data/Processed data/Mining data/usgs_deposits_filtered.gpkg")), crs)
 ```
 
-Population Density
+### Population Density
+2020 [SEDAC Gridded World Population Density](https://earth.gov/ghgcenter/data-catalog/sedac-popdensity-yeargrid5yr-v4.11) downloaded from [this Data Browser](https://data.ghg.center/browseui/index.html#sedac-popdensity-yeargrid5yr-v4.11/)
+
 ```{r}
 pop_dens = rast("Raw data/Covariates/Population density/gpw_v4_population_density_rev11_2020_30_sec_2020.tif")
 ```
 
 
 ## Dependent variable (mines)
-```{r}
-snp = st_transform(st_read("Processed data/Mines/snp_points_filtered.gpkg"), crs)
 
-maus = st_transform(st_read("Raw data/Maus et al/Global_Mining_Polygons_v2.shp"), crs)%>%
+See 'ECM mines processing' script for prior processing steps to filter for ETM mines
+```{r}
+snp = st_transform(st_read(here("Data/Processed data/Mining data/snp_points_filtered.gpkg")), crs)
+```
+
+Maus mine polygons
+```{r, eval = F}
+maus = st_transform(st_read(here("Data/Inputs/Mining data/Maus/Global_Mining_Polygons_v2.shp")), crs)%>%
   mutate(maus_id = row_number())
-#maus_alone = st_transform(st_read("Processed data/Mines/maus_polygons_filtered_joined.gpkg"), crs)%>%st_make_valid()
 ```
 
 The maus polygons don't have any covariates in the dataset. However, whenever possible, we still want to get the extra mines from this dataset that are not in the S&P dataset. We do this by filtering for polygons that are 1) within 2.5km of an ECM deposit point (to ensure it’s an ECM mine), and 2) at least 2.5km from the nearest S&P point (to avoid duplicates). 
-```{r}
+```{r, eval = F}
 maus = maus%>%
   st_filter(., st_buffer(usgs_deposits, mine_buffer), .predicate = st_intersects)
 
@@ -119,10 +135,16 @@ maus_near_snp = maus%>%
 maus_filtered = maus%>%
   filter(!maus_id %in% maus_near_snp$maus_id)
 
-st_write(maus_filtered%>%select(geometry), "Processed data/Mines/maus_filtered_deduplicated.gpkg", delete_dsn = T)
+st_write(maus_filtered%>%select(geometry), here("Data/Processed data/Mining data/maus_filtered_deduplicated.gpkg"), delete_dsn = T)
 rm(maus, usgs_deposits, maus_near_snp)
+```
 
-maus_filtered = st_read("Processed data/Mines/maus_filtered_deduplicated.gpkg")
+
+```{r}
+maus_filtered = st_transform(st_read(here("Data/Processed data/Mining data/maus_filtered_deduplicated.gpkg")), crs)
+
+tm_shape(maus_filtered)+
+  tm_polygons()
 ```
 
 ## Independent variable (Landmark)
@@ -173,7 +195,7 @@ adm1s <- st_transform(ne_download(scale = 10, type = "states", category = "cultu
 
 Due to computational constraints and broken geometries that sf struggles to handle, we're going to export this layer to ArcGIS Pro and create the columns for intersections with Indigenous territories there. 
 ```{r, eval = F}
-st_write(adm1s, "Processed data/Study area/Intermediate/Adm1s, export to arcgis/adm1s_arcgis_export.shp", delete_dsn = T)
+st_write(adm1s, here("Data/Processed data/Study area/Intermediate/Adm1s, export to arcgis/adm1s_arcgis_export.shp"), delete_dsn = T)
 ```
 
 After doing that processing in ArcGIS Pro, we can now load our processed dataset back and filter for only adm1s that both contain ECM mines and intersect with Indigenous territories

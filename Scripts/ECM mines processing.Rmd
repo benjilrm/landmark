@@ -3,15 +3,21 @@
 
 Load packages
 ```{r}
-library(tidyverse)
-library(sf)
-library(tmap)
-library(readxl)
-library(rnaturalearth)
+suppressPackageStartupMessages({
+  suppressWarnings({
+    library(tidyverse)
+    library(sf)
+    library(tmap)
+    library(readxl)
+    library(rnaturalearth)
+    library(here)
+  })})
 ```
 
 Settings and universal variables
 ```{r}
+knitr::opts_knit$set(root.dir = here())
+
 tmap_mode(mode = "view")
 sf_use_s2(FALSE)
 
@@ -20,17 +26,19 @@ maus_threshold <- 2500 # 2.5 km
 thresh_jas <- 5000 # 5 km
 
 crs = "+proj=moll"
+
+getwd()
 ```
 
 
-# Determine list of ECM commodities
+# Determine list of ETM commodities
 
-We include any commodities listed as ECM commodities in the following datasets:
+We include any commodities listed as ETM commodities in the following datasets:
 
 Owen et al. 
 [Dataset provided](https://espace.library.uq.edu.au/view/UQ:12b9a6e) as part of [Owen et al., 2022](https://www.nature.com/articles/s41893-022-00994-6#data-availability)
 ```{r}
-owen = read_excel("Raw data/ETM Mines (Owen et al.).xlsx", sheet = 3)
+owen = read_excel(here("Data", "Inputs", "Mining data", "ETM commodities", "ETM_dataset_Owen_etal_Feb2022.xlsx"), sheet = 3)
 
 owen_commodities = as.vector(owen$`ETM list`)
 ```
@@ -66,7 +74,7 @@ owen_sonter_comparison = data.frame(
 
 Export processed data
 ```{r, eval = F}
-write.csv(owen_sonter_comparison, "Processed data/owen_sonter_commodity_comparison.csv", row.names = F)
+write.csv(owen_sonter_comparison, here("Data", "Processed data", "Mining data", "owen_sonter_commodity_comparison.csv"), row.names = F)
 ```
 
 
@@ -82,16 +90,17 @@ ECM Deposit point data Downloaded from [USGS](https://www.sciencebase.gov/catalo
 
 Filter for only deposits including commodities in our list of ECM commodities. Filter out any points in the middle of the ocean.
 ```{r}
-usgs_deposits = st_transform(st_read("Raw data/Global Distribution of Critical Minerals (USGS)/PP1802_CritMin_pts.shp"), crs)%>%
+usgs_deposits = st_transform(st_read(here("Data/Inputs/Mining data/Global Distribution of Critical Minerals (USGS)/PP1802_CritMin_Shapefiles/PP1802_CritMin_pts.shp")), crs)%>%
   filter(grepl(paste(owen_sonter_comparison$commodity, collapse = "|"), CRITICAL_M, ignore.case = T) & !grepl("Ocean", LOCATION))%>%
   st_join(., countries, join = st_nearest_feature)
 
 usgs_countries = data.frame(table(usgs_deposits$geounit))%>%
   rename(country = 1, usgs_deposit_points = 2)
 ```
+
 Export processed dataset
 ```{r, eval = F}
-st_write(usgs_deposits, "Processed data/usgs_deposits_filtered.gpkg", delete_dsn = T)
+st_write(usgs_deposits, here("Data/Processed data/Mining data/usgs_deposits_filtered.gpkg"), delete_dsn = T)
 ```
 
 
@@ -105,22 +114,24 @@ Filter for mines that are:
 - Operating (Development = "Operating", "Limited Production", "Advanced Production", "Preproduction")
 - Whose list of commodities produced include a commodity in our ECM commodity list above
 ```{r}
-snp = st_transform(st_read("Raw data/S&P (full)/S&P/MiningAssetsSHP.shp"), crs) %>%
-  filter(Activity.S == "Active" & Developmen %in% c("Operating", "Limited Production", "Advanced Production", "Preproduction") & grepl(paste(owen_sonter_comparison$commodity, collapse = "|"), `List.of.Co`, ignore.case = T))%>%
+snp = st_transform(st_read(here("Data/Inputs/Mining data/S&P/MiningAssetsSHP.shp")), crs) %>%
+  #filter(Activity.S == "Active" & Developmen %in% c("Operating", "Limited Production", "Advanced Production", "Preproduction"))%>%
+  filter(grepl(paste(owen_sonter_comparison$commodity, collapse = "|"), `List.of.Co`, ignore.case = T))%>%
   st_join(., countries, join = st_nearest_feature)
 
 snp_countries = data.frame(table(snp$geounit))%>%
   rename(country = 1, snp_points = 2)
 ```
+
 Export processed dataset
 ```{r, eval = F}
-st_write(snp, "Processed data/snp_points_filtered.gpkg", delete_dsn = T)
+st_write(snp, here("Data/Processed data/Mining data/snp_points_filtered.gpkg"), delete_dsn = T)
 ```
 
 ## Polygons
 Polygon data of mines obtained from Maus et al.
 ```{r}
-maus = st_transform(st_read("Raw data/Maus et al/Global_Mining_Polygons_v2.shp"), crs)
+maus = st_transform(st_read(here("Data/Inputs/Mining data/Maus/Global_Mining_Polygons_v2.shp")), crs)
 ```
 
 ## Joined
