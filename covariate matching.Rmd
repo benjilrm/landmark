@@ -38,78 +38,12 @@ options(scipen=999)
 set.seed(1236)
 ```
 
-# Import & process data
+# Import & process key data
 
-
-
-## Covariates
-
-### Road density
-
-GRIP global roads database downloaded from [here](https://www.globio.info/download-grip-dataset)
-"Total density, all types combined"
-```{r}
-road_density_raw = rast("Raw data/Covariates/Road access/GRIP4_density_total/grip4_total_dens_m_km2.asc")
-road_density = log(road_density_raw + 0.001)
-
-rm(road_density_raw)
-```
-
-### Distance to water
-
-World Distance to Water downloaded from [ArcGIS](https://www.arcgis.com/home/item.html?id=c33ffc55d2014ff4a39de50100bc0a86)
-Opened and processed in ArcGIS Pro 
-```{r}
-dist_to_water = mean(rast("Raw data/Covariates/Distance to water/distance_to_water_reprojected.tif"))
-```
-
-### Nightlights
-```{r}
-nightlights = rast("Raw data/Covariates/Nightlights/VNL_npp_2024_global_vcmslcfg_v2_c202502261200.average_masked.dat.tif/VNL_npp_2024_global_vcmslcfg_v2_c202502261200.average_masked.dat.tif")
-```
-
-### Protected areas
-```{r, eval = F}
-protected_areas_full = st_read("Raw data/Covariates/Protected areas/protected_areas_study_area_full.shp")%>%
-  filter(st_is_valid(geometry))
-
-protected_areas = rast("Raw data/Covariates/Protected areas/protected.tif")
-protected_areas[is.na(protected_areas)] = 0
-```
-
-### Land cover
-
-[MODIS/Terra+Aqua Land Cover Type Yearly L3 Global 0.05Deg CMG V061](https://www.earthdata.nasa.gov/data/catalog/lpcloud-mcd12c1-061) downloaded from [EarthData Search page](https://search.earthdata.nasa.gov/search/granules?p=C2484078896-LPCLOUD&pg[0][v]=f&pg[0][gsk]=-start_date)
-Jan 1, 2024 - Dec 31, 2024
-```{r}
-land_cover_path = "Raw data/Covariates/Land cover/MCD12C1.A2023001.061.2024251212901.hdf"
-#gdal_subdatasets(land_cover_path)
-
-land_cover = project(rast(land_cover_path, subds = "Majority_Land_Cover_Type_1"), "EPSG:4326")
-
-forest_binary = as.numeric(land_cover %in% 1:5)  # Classes 1-5 are forest types (Evergreen Needleleaf to Mixed Forests)
-cropland_binary = as.numeric(land_cover %in% c(12,14)) # Class 12 is cropland, 14 is cropland mosaic
-
-water = as.numeric(land_cover == 0)
-water[water == 0] = NA 
-water_sf <- st_as_sf(as.polygons(water, dissolve = TRUE))
-
-rm(land_cover)
-rm(water)
-```
-
-### USGS ECM deposits
+## USGS ECM deposits
 ```{r}
 usgs_deposits = st_transform(st_read(here("Data/Processed data/Mining data/usgs_deposits_filtered.gpkg")), crs)
 ```
-
-### Population Density
-2020 [SEDAC Gridded World Population Density](https://earth.gov/ghgcenter/data-catalog/sedac-popdensity-yeargrid5yr-v4.11) downloaded from [this Data Browser](https://data.ghg.center/browseui/index.html#sedac-popdensity-yeargrid5yr-v4.11/)
-
-```{r}
-pop_dens = rast("Raw data/Covariates/Population density/gpw_v4_population_density_rev11_2020_30_sec_2020.tif")
-```
-
 
 ## Dependent variable (mines)
 
@@ -142,9 +76,6 @@ rm(maus, usgs_deposits, maus_near_snp)
 
 ```{r}
 maus_filtered = st_transform(st_read(here("Data/Processed data/Mining data/maus_filtered_deduplicated.gpkg")), crs)
-
-tm_shape(maus_filtered)+
-  tm_polygons()
 ```
 
 ## Independent variable (Landmark)
@@ -200,7 +131,7 @@ st_write(adm1s, here("Data/Processed data/Study area/Intermediate/Adm1s, export 
 
 After doing that processing in ArcGIS Pro, we can now load our processed dataset back and filter for only adm1s that both contain ECM mines and intersect with Indigenous territories
 ```{r}
-adm1s_arcgis = st_read("Processed data/Study area/Intermediate/Adm1s, export to arcgis/adm1s_arcgis_export.shp")%>%
+adm1s_arcgis = st_read(here("Data/Processed data/Study area/Intermediate/Adm1s, export to arcgis/adm1s_arcgis_export.shp"))%>%
   select(adm1_id, garnett, lndmrk_c, lndmrk_n)%>%
   rename(landmark_indicative = lndmrk_n, landmark_community = lndmrk_c)%>%
   st_drop_geometry()
@@ -211,12 +142,12 @@ adm1s_full = adm1s%>%select(-c(garnett, landmark_community, landmark_indicative)
          any_landmark = ifelse(landmark_indicative + landmark_community > 0, 1, 0),
          any_indig = ifelse(garnett + any_landmark > 0, 1, 0))
 
-st_write(adm1s_full, "Processed data/Study area/adm1s_full.gpkg", delete_dsn = T)
+st_write(adm1s_full, here("Data/Processed data/Study area/adm1s_full.gpkg"), delete_dsn = T)
 rm(adm1s, adm1s_arcgis)
 ```
 
 ```{r}
-adm1s_full = st_read("Processed data/Study area/adm1s_full.gpkg")
+adm1s_full = st_transform(st_read("Data/Processed data/Study area/adm1s_full.gpkg"), crs)
 
 adm1s_filtered = adm1s_full%>%
   filter(any_mine == 1 & any_indig == 1)%>%
@@ -231,7 +162,7 @@ rm(adm1s_full)
 Visualisation of study adm1s
 ```{r, eval = F}
 tm_shape(adm1s_filtered)+
-  tm_polygons(col = "coral", alpha = 0.5)+
+  tm_polygons(fill = "coral", fill_alpha = 0.5)+
   tm_shape(usgs_deposits)+
   tm_dots()
 
@@ -260,19 +191,20 @@ maus_study_area = maus_filtered%>%
   st_filter(., adm1s_filtered, .predicate = st_intersects)%>%
   st_join(., adm1s_filtered%>%select(adm1_id, gn_name, geonunit), largest = T)
   
-st_write(maus_study_area, "Processed data/Mines/maus_study_area.gpkg", delete_dsn = T)
+st_write(maus_study_area, here("Data/Processed data/Mining data/maus_study_area.gpkg"), delete_dsn = T)
 rm(maus_filtered)
-maus_study_area = st_read("Processed data/Mines/maus_study_area.gpkg")
+maus_study_area = st_read("Data/Processed data/Mines/maus_study_area.gpkg")
 ```
 
 Now, for the S&P dataset, we also filter for points in the study area, and get rid of any duplicates, as defined by any mining points that are both 1) within or right next to (within 1km) a Maus mining polygon, AND 2) share the same primary commodity as the Maus polygon they're in/next to.
 ```{r}
 snp_study_area = snp%>%
-  rename(primary_commodity = Primary.Co)%>%
-  select(primary_commodity)%>%
+  rename(primary_commodity = Primary.Co, development_stage = Developmen, activity = Activity.S, mine_type = Mine.Typ_1, commodity_list = List.of.Co)%>%
+  select(primary_commodity, development_stage, activity, mine_type, commodity_list)%>%
   #mutate(snp_id = row_number())%>%
   st_filter(., adm1s_filtered, .predicate = st_intersects)%>%
-  st_join(., adm1s_filtered%>%select(adm1_id, gn_name, geonunit))
+  st_join(., adm1s_filtered%>%select(adm1_id, gn_name, geonunit))%>%
+  filter(development_stage != "Closed")
 
 # snp_in_maus = snp_study_area%>%
 #   st_join(., st_buffer(maus_study_area, 1000))%>%
@@ -282,7 +214,7 @@ snp_study_area = snp%>%
 #   filter(!snp_id %in% snp_in_maus$snp_id)%>%
 #   select(-snp_id)
 
-st_write(snp_study_area, "Processed data/Mines/snp_study_area.gpkg", delete_dsn = T)
+st_write(snp_study_area, "Data/Processed data/Mining data/snp_study_area.gpkg", delete_dsn = T)
 rm(snp_in_maus, snp)
 ```
 
@@ -291,11 +223,11 @@ Load the processed mining datasets back in and map to confirm everything looks g
 maus_filtered = st_read("Processed data/Mines/maus_study_area.gpkg")
 snp_filtered = st_read("Processed data/Mines/snp_study_area.gpkg")
 
-tm_shape(maus_study_area%>%filter(geonunit == "Argentina"))+
+tm_shape(maus_study_area%>%filter(geonunit == "Bolivia"))+
   tm_polygons(col = "red")+
-  tm_shape(st_centroid(maus_study_area%>%filter(geonunit == "Argentina")))+
+  tm_shape(st_centroid(maus_study_area%>%filter(geonunit == "Bolivia")))+
   tm_dots()+
-  tm_shape(snp_study_area%>%filter(geonunit == "Argentina"))+
+  tm_shape(snp_study_area%>%filter(geonunit == "Bolivia"))+
   tm_dots()+
   tm_basemap("Esri.WorldImagery")
 ```
@@ -335,23 +267,24 @@ rm(sampled_pts)
 
 Map check to make sure everything looks good
 ```{r}
-tm_shape(maus_study_area%>%filter(gn_name == "State of Tasmania"))+
+tm_shape(maus_study_area%>%filter(gn_name == "State of New South Wales"))+
   tm_borders(col = "red")+
-  tm_shape(maus_sampling_pts%>%filter(gn_name == "State of Tasmania"))+
+  tm_shape(maus_sampling_pts%>%filter(gn_name == "State of New South Wales"))+
   tm_dots()+
   tm_basemap("Esri.WorldImagery")
 ```
 
 Combining with deduplicated S&P points to generate 1 dataset with all mining sampling points with covariates
 ```{r}
-comb_mining_sampling_pts = rbind(
+comb_mining_sampling_pts = bind_rows(
   maus_sampling_pts%>%
-    mutate(dataset = "maus", primary_commodity = NA), 
+    mutate(dataset = "maus"), 
   snp_study_area%>%
-    mutate(dataset = "snp"))%>%
+    mutate(dataset = "snp")%>%
+    rename(geom = geometry))%>%
   mutate(mine_id = row_number())
 
-st_write(comb_mining_sampling_pts, "Processed data/Sampling points/comb_mining_sampling_pts.gpkg", delete_dsn = T)
+st_write(comb_mining_sampling_pts, here("Data/Processed data/Sampling points/comb_mining_sampling_pts.gpkg"), delete_dsn = T)
 comb_mining_sampling_pts = st_read("Processed data/Sampling points/comb_mining_sampling_pts.gpkg")
 ```
 
@@ -365,8 +298,8 @@ adm1s_filtered = adm1s_filtered%>%
   left_join(., sample_n, by = "adm1_id")%>%
   filter(!is.na(n_mines))
 
-st_write(adm1s_filtered, "Processed data/Study area/adm1s_filtered.gpkg", delete_dsn = T)
-adm1s_filtered = st_read("Processed data/Study area/adm1s_filtered.gpkg")
+st_write(adm1s_filtered, "Data/Processed data/Study area/adm1s_filtered.gpkg", delete_dsn = T)
+adm1s_filtered = st_read("Data/Processed data/Study area/adm1s_filtered.gpkg")
 rm(sample_n, maus_sampling_pts)
 ```
 
@@ -378,10 +311,10 @@ To do that, we're going to exclude any areas within 10km of mines.
 
 So first, let's generate a 10km buffer around each mine. 
 ```{r}
-mine_buffer = rbind(snp_study_area%>%select(geom), maus_study_area%>%select(geom))%>%
+mine_buffer = bind_rows(snp_study_area%>%select(geometry)%>%rename(geom = geometry), maus_study_area%>%select(geom))%>%
   st_buffer(., dist = 10000)
 
-st_write(mine_buffer, "Processed data/Mines/mine_buffer_10km.gpkg", delete_dsn = T)
+st_write(mine_buffer, "Data/Processed data/Mining data/mine_buffer_10km.gpkg", delete_dsn = T)
 rm(snp_study_area, maus_study_area)
 ```
 
@@ -446,6 +379,73 @@ tm_shape(all_sampling_pts%>%filter(adm1_id == 10))+
   tm_shape(adm1s_filtered%>%filter(adm1_id == 10))+
   tm_borders(col = "black")
 ```
+
+
+
+## Covariates
+
+### Road density
+
+GRIP global roads database downloaded from [here](https://www.globio.info/download-grip-dataset)
+"Total density, all types combined"
+```{r}
+road_density_raw = rast("Raw data/Covariates/Road access/GRIP4_density_total/grip4_total_dens_m_km2.asc")
+road_density = log(road_density_raw + 0.001)
+
+rm(road_density_raw)
+```
+
+### Distance to water
+
+World Distance to Water downloaded from [ArcGIS](https://www.arcgis.com/home/item.html?id=c33ffc55d2014ff4a39de50100bc0a86)
+Opened and processed in ArcGIS Pro 
+```{r}
+dist_to_water = mean(rast("Raw data/Covariates/Distance to water/distance_to_water_reprojected.tif"))
+```
+
+### Nightlights
+```{r}
+nightlights = rast("Raw data/Covariates/Nightlights/VNL_npp_2024_global_vcmslcfg_v2_c202502261200.average_masked.dat.tif/VNL_npp_2024_global_vcmslcfg_v2_c202502261200.average_masked.dat.tif")
+```
+
+### Protected areas
+```{r, eval = F}
+protected_areas_full = st_read("Raw data/Covariates/Protected areas/protected_areas_study_area_full.shp")%>%
+  filter(st_is_valid(geometry))
+
+protected_areas = rast("Raw data/Covariates/Protected areas/protected.tif")
+protected_areas[is.na(protected_areas)] = 0
+```
+
+### Land cover
+
+[MODIS/Terra+Aqua Land Cover Type Yearly L3 Global 0.05Deg CMG V061](https://www.earthdata.nasa.gov/data/catalog/lpcloud-mcd12c1-061) downloaded from [EarthData Search page](https://search.earthdata.nasa.gov/search/granules?p=C2484078896-LPCLOUD&pg[0][v]=f&pg[0][gsk]=-start_date)
+Jan 1, 2024 - Dec 31, 2024
+```{r}
+land_cover_path = "Raw data/Covariates/Land cover/MCD12C1.A2023001.061.2024251212901.hdf"
+#gdal_subdatasets(land_cover_path)
+
+land_cover = project(rast(land_cover_path, subds = "Majority_Land_Cover_Type_1"), "EPSG:4326")
+
+forest_binary = as.numeric(land_cover %in% 1:5)  # Classes 1-5 are forest types (Evergreen Needleleaf to Mixed Forests)
+cropland_binary = as.numeric(land_cover %in% c(12,14)) # Class 12 is cropland, 14 is cropland mosaic
+
+water = as.numeric(land_cover == 0)
+water[water == 0] = NA 
+water_sf <- st_as_sf(as.polygons(water, dissolve = TRUE))
+
+rm(land_cover)
+rm(water)
+```
+
+
+### Population Density
+2020 [SEDAC Gridded World Population Density](https://earth.gov/ghgcenter/data-catalog/sedac-popdensity-yeargrid5yr-v4.11) downloaded from [this Data Browser](https://data.ghg.center/browseui/index.html#sedac-popdensity-yeargrid5yr-v4.11/)
+
+```{r}
+pop_dens = rast("Raw data/Covariates/Population density/gpw_v4_population_density_rev11_2020_30_sec_2020.tif")
+```
+
 
 
 
