@@ -1,0 +1,191 @@
+
+# Set up
+
+Load packages
+```{r}
+suppressPackageStartupMessages({
+  suppressWarnings({
+    library(sf)          # Spatial data
+  library(terra)       # Raster processing  
+  library(spsurvey)    # Spatially balanced sampling
+  library(MatchIt)     # Matching
+  library(cobalt)      # Balance checking
+  library(tidyverse)       # Data wrangling
+  library(exactextractr) # Zonal stats
+  library(rnaturalearth) # Country boundaries
+  library(tmap)        # Making maps
+  library(spsurvey)    # Spatially balanced sampling
+  library(sandwich)
+  library(lmtest)
+  library(rmapshaper) # Spatial processing
+  library(fixest) # fixed effects regression
+  library(here)
+  })})
+```
+                                                          
+Set working directory to location of master project folder
+```{r setup}
+knitr::opts_knit$set(root.dir = here())
+```
+
+Settings and universal variables
+```{r}
+tmap_mode(mode = "view")
+#tmap_options(check.and.fix = TRUE)
+
+mine_buffer = 2500
+
+crs = 4326
+crs_sampling = 9822 #needs to be a projected crs, so chose an equal area global one
+
+options(scipen=999)
+
+set.seed(1236)
+```
+
+# Import data
+
+ETM mines
+
+S&P mining points
+See 'ECM mines processing' script for prior processing steps to filter for ETM mines
+```{r}
+snp = st_transform(st_read(here("Data/Processed data/Mining data/snp_points_filtered_active.gpkg")), crs)
+```
+
+Maus polygons 
+See 'ECM mines processing' for processing/filtering steps
+```{r}
+maus_filtered = st_transform(st_read(here("Data/Processed data/Mining data/maus_filtered_deduplicated.gpkg")), crs)
+```
+
+
+# Defining study area
+
+Define study area (based on adm1). We only want administrative areas that have at least one mine and one Indigenous territory, for both all territories and territories for which we have recognition data. 
+
+So we create some new binary columns recording whether each adm1 intersects with a mine, indigenous territories, etc.
+```{r}
+adm1s <- st_transform(ne_download(scale = 10, type = "states", category = "cultural", returnclass = "sf"), crs)%>%
+  st_make_valid()%>%
+  mutate(geonunit = ifelse(is.na(geonunit), admin, geonunit),
+         gn_name = ifelse(is.na(gn_name), name, gn_name))%>%
+  select(gn_name, geonunit)%>%
+  mutate(
+    adm1_id = as.factor(row_number()),
+    maus = (st_intersects(geometry, st_centroid(maus_filtered)) %>% lengths() > 0) %>% as.integer(),
+    snp  = (st_intersects(geometry, snp) %>% lengths() > 0) %>% as.integer(),
+    garnett = 0, landmark_community = 0, landmark_indicative = 0)
+```
+
+Due to computational constraints and broken geometries that sf struggles to handle, we're going to export this layer to ArcGIS Pro and create the columns for intersections with Indigenous territories there. 
+```{r, eval = F}
+st_write(adm1s, here("Data/Processed data/Study area/Intermediate/Adm1s, export to arcgis/adm1s_arcgis_export.shp"), delete_dsn = T)
+```
+
+
+After doing that processing in ArcGIS Pro, we can now load our processed dataset back and filter for only adm1s that both contain ECM mines and intersect with Indigenous territories
+```{r}
+adm1s_arcgis = st_read(here("Data/Processed data/Study area/Intermediate/Adm1s, export to arcgis/adm1s_arcgis_export.shp"))%>%
+  select(adm1_id, garnett, lndmrk_c, lndmrk_n)%>%
+  rename(landmark_indicative = lndmrk_n, landmark_community = lndmrk_c)%>%
+  st_drop_geometry()
+
+adm1s_full = adm1s%>%select(-c(garnett, landmark_community, landmark_indicative))%>%
+  left_join(., adm1s_arcgis, by = "adm1_id")%>%
+  mutate(any_mine = ifelse(maus > 0 | snp > 0, 1, 0), 
+         any_landmark = ifelse(landmark_indicative + landmark_community > 0, 1, 0),
+         any_indig = ifelse(garnett + any_landmark > 0, 1, 0))
+
+st_write(adm1s_full, here("Data/Processed data/Study area/adm1s_full.gpkg"), delete_dsn = T)
+rm(adm1s, adm1s_arcgis)
+```
+
+```{r}
+adm1s_full = st_transform(st_read("Data/Processed data/Study area/adm1s_full.gpkg"), crs)
+
+adm1s_filtered = adm1s_full%>%
+  filter(any_mine == 1 & any_indig == 1)%>%
+  filter(gn_name != "Chukotskiy Avtonomnyy Okrug")
+
+adm1s_no_garnett = adm1s_filtered%>%
+  filter(any_landmark == 1)
+
+rm(adm1s_full)
+
+st_write(adm1s_filtered, here("Data/Processed data/Study area/adm1s_filtered.gpkg"), delete_dsn = T)
+```
+
+Visualisation of study adm1s
+```{r, eval = F}
+tm_shape(adm1s_filtered)+
+  tm_polygons(fill = "coral", fill_alpha = 0.5)+
+  tm_shape(usgs_deposits)+
+  tm_dots()
+
+nrow(adm1s_filtered)
+length(unique(adm1s_filtered$geonunit))
+```
+465 adm1s across 80 countries
+
+Visualisation of study adm1s with recognition data
+```{r}
+tm_shape(adm1s_filtered%>%filter(landmark_community == 1))+
+  tm_polygons(col = "#503570", alpha = 0.5)
+
+nrow(adm1s_filtered%>%filter(landmark_community == 1))
+length(unique(adm1s_filtered%>%filter(landmark_community == 1)%>%pull(geonunit)))
+```
+
+
+
+# Mines in study area
+
+Let's filter our mine datasets (both Maus polygons and S&P points) to ensure that we're only considering mines that intersect the study area. 
+
+For Maus, we'll also consolidate any duplicates based on the 'Local ID' column as well, and conduct a spatial join to bring in the adm1 and country data. 
+```{r}
+maus_study_area = maus_filtered%>%
+  st_filter(., adm1s_filtered, .predicate = st_intersects)%>%
+  st_join(., adm1s_filtered%>%select(adm1_id, gn_name, geonunit), largest = T)
+
+st_write(maus_study_area, here("Data/Processed data/Mining data/maus_study_area.gpkg"), delete_dsn = T)
+rm(maus_filtered)
+maus_study_area = st_read("Data/Processed data/Mines/maus_study_area.gpkg")
+```
+
+Now, for the S&P dataset, we also filter for points in the study area, and get rid of any duplicates, as defined by any mining points that are both 1) within or right next to (within 1km) a Maus mining polygon, AND 2) share the same primary commodity as the Maus polygon they're in/next to.
+```{r}
+snp_study_area = snp%>%
+  rename(primary_commodity = Primary.Co, development_stage = Developmen, activity = Activity.S, mine_type = Mine.Typ_1, commodity_list = List.of.Co)%>%
+  select(primary_commodity, development_stage, activity, mine_type, commodity_list)%>%
+  #mutate(snp_id = row_number())%>%
+  st_filter(., adm1s_filtered, .predicate = st_intersects)%>%
+  st_join(., adm1s_filtered%>%select(adm1_id, gn_name, geonunit))%>%
+  filter(development_stage != "Closed")
+
+# snp_in_maus = snp_study_area%>%
+#   st_join(., st_buffer(maus_study_area, 1000))%>%
+#   filter(primary_commodity.x == primary_commodity.y)
+#   
+# snp_filtered = snp_study_area%>%
+#   filter(!snp_id %in% snp_in_maus$snp_id)%>%
+#   select(-snp_id)
+
+st_write(snp_study_area, here("Data/Processed data/Mining data/20260910_snp_study_area.gpkg"), delete_dsn = T)
+rm(snp_in_maus, snp)
+```
+
+Load the processed mining datasets back in and map to confirm everything looks good
+```{r}
+maus_study_area = st_read("Data/Processed data/Mining data/maus_study_area.gpkg")
+snp_study_area = st_read("Data/Processed data/Mining data/snp_study_area.gpkg")
+
+tm_shape(maus_study_area%>%filter(geonunit == "Bolivia"))+
+  tm_polygons(col = "red")+
+  tm_shape(st_centroid(maus_study_area%>%filter(geonunit == "Bolivia")))+
+  tm_dots()+
+  tm_shape(snp_study_area%>%filter(geonunit == "Bolivia"))+
+  tm_dots()+
+  tm_basemap("Esri.WorldImagery")
+```

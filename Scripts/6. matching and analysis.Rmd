@@ -11,7 +11,18 @@ suppressPackageStartupMessages({
     library(tidyverse)       # Data wrangling
     library(fixest) # fixed effects regression
     library(rbounds)
+    library(here)
+    library(data.table)
+    library(Matrix)
+    library(RSpectra)
+    library(igraph)
+    library(pbapply)
   })})
+```
+
+Set working directory to location of master project folder
+```{r setup}
+knitr::opts_knit$set(root.dir = here())
 ```
 
 Settings and universal variables
@@ -23,13 +34,15 @@ options(scipen=999)
 set.seed(1236)
 ```
 
-
 # Import data
 ```{r}
-test = st_read("Processed data/Sampling points/sampling_points_w_covariates.gpkg")
+points = st_read("Data/Processed data/Sampling points/20261216_sampling_points_noautocor.gpkg")
 ```
+
+
+
 ```{r}
-adm1s_no_garnett = st_read("Processed data/Study area/adm1s_filtered.gpkg")%>%
+adm1s_no_garnett = st_read(here("Data/Processed data/Study area/adm1s_filtered.gpkg"))%>%
   filter(any_landmark == 1)
 ```
 
@@ -39,7 +52,7 @@ adm1s_no_garnett = st_read("Processed data/Study area/adm1s_filtered.gpkg")%>%
 1) All mines
 ```{r}
 match_all_df <- match.data(matchit(
-  indigenous ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
+  indigenous ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
   data = test,
   method = "nearest",
   caliper = 0.1,
@@ -49,8 +62,8 @@ match_all_df <- match.data(matchit(
 2) Recognised Indigenous vs non-Indigenous territories
 ```{r}
 match_recog_df = match.data(matchit(
-  treatment_recog ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
-  data = test%>%filter(landmark_community == 1 & !is.na(treatment_recog)),
+  treatment_recog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
+  data = test%>%filter(!is.na(treatment_recog)),
   method = "nearest",
   exact = ~ adm1_id,
   caliper = 0.1))
@@ -59,8 +72,8 @@ match_recog_df = match.data(matchit(
 3) Unrecognised Indigenous vs non-Indigenous territories
 ```{r}
 match_unrecog_df = match.data(matchit(
-  treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
-  data = test%>%filter(landmark_community == 1 & !is.na(treatment_unrecog)),
+  treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
+  data = test%>%filter(!is.na(treatment_unrecog)),
   method = "nearest",
   exact = ~ adm1_id,
   caliper = 0.1))
@@ -86,23 +99,42 @@ table(match_all_df$indigenous)
 
 Indigenous vs non-Indigenous
 ```{r}
-summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
-              cluster = "geonunit",
+summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected + dist_water | adm1_id,
+              cluster = "adm1_id",
               data = match_all_df,
+              family = "binomial"))
+
+
+summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected+ dist_water | adm1_id, 
+              cluster = "adm1_id",
+              data = match_all_df%>%
+                filter(global_north == 0),
+              family = "binomial"))
+
+summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected+ dist_water | adm1_id, 
+              cluster = "adm1_id",
+              data = match_all_df%>%
+                filter(geonunit == "United States of America"),
               family = "binomial"))
 ```
 
 Recognised
 ```{r}
-summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
+summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected | adm1_id,
   data = match_recog_df,
-  cluster = "geonunit",
+  cluster = "adm1_id",
   family = "binomial"))
+
+
+summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected+ dist_water | adm1_id,
+              data = match_recog_df,
+                filter(geonunit == "Chile"),
+              family = "binomial"))
 ```
 
 Unrecognised
 ```{r}
-summary(feglm(stratum_mine ~ treatment_unrecog + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
+summary(feglm(stratum_mine ~ treatment_unrecog + road_density + pop_density + forest_cover + cropland + protected + dist_water | geonunit,
   data = match_unrecog_df,
   cluster = "geonunit",
   family = "binomial"))
@@ -110,7 +142,7 @@ summary(feglm(stratum_mine ~ treatment_unrecog + road_density + pop_density + fo
 
 # Robustness checks
 
-## Rosenbaum sensitivity testno 
+## Rosenbaum sensitivity test
 ```{r}
 # Make matched pairs (subclass = pair id)
 pairs <- match_all_df %>%
@@ -129,14 +161,14 @@ A Rosenbaum sensitivity analysis indicated that the treatment effect remains sta
 All
 ```{r}
 match_optimal_df = match.data(
-  matchit(indigenous ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
+  matchit(indigenous ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
                       data = test,
                        method = "optimal",
                       distance = "mahalanobis",
                       caliper = 0.1,
                        exact = ~ adm1_id))
 
-summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
+summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected | geonunit,
               cluster = "geonunit",
               data = match_optimal_df,
               family = "binomial"))
@@ -145,14 +177,14 @@ summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_co
 Recognised
 ```{r}
 match_recog_optimal_df = match.data(matchit(
-  treatment_recog ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
+  treatment_recog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
   data = test%>%filter(landmark_community == 1 & !is.na(treatment_recog)),
   method = "optimal",
   distance = "mahalanobis",
   exact = ~ adm1_id,
   caliper = 0.1))
 
-summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
+summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected | geonunit,
   data = match_recog_optimal_df,
   cluster = "geonunit",
   family = "binomial"))
@@ -162,14 +194,14 @@ summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + fore
 Unrecognised
 ```{r}
 match_unrecog_optimal_df = match.data(matchit(
-  treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
+  treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
   data = test%>%filter(landmark_community == 1 & !is.na(treatment_unrecog)),
   method = "optimal",
   distance = "mahalanobis",
   exact = ~ adm1_id,
   caliper = 0.1))
 
-summary(feglm(stratum_mine ~ treatment_unrecog + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
+summary(feglm(stratum_mine ~ treatment_unrecog + road_density + pop_density + forest_cover + cropland + protected | geonunit,
   data = match_unrecog_optimal_df,
   cluster = "geonunit",
   family = "binomial"))
@@ -178,28 +210,29 @@ summary(feglm(stratum_mine ~ treatment_unrecog + road_density + pop_density + fo
 ## Exclude Garnett
 ```{r}
 match_no_garnett = match.data(matchit(
-  indig_no_garnett ~ road_density + pop_density + dist_water + forest_cover + cropland_cover + protected,
+  indig_no_garnett ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
   data = test%>%filter(adm1_id %in% adm1s_no_garnett$adm1_id),
   method = "nearest",
   caliper = 0.1,
   exact = ~ adm1_id))
 
 
-summary(feglm(stratum_mine ~ indig_no_garnett + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
+summary(feglm(stratum_mine ~ indig_no_garnett + road_density + pop_density + forest_cover + cropland + protected | geonunit,
               cluster = "geonunit",
               data = match_no_garnett,
               family = "binomial"))
 ```
+
 ## Recognised vs unrecognised
 ```{r}
 match_community_df = match.data(matchit(
-  doc_rec ~ road_density + pop_density + dist_water + forest_cover + cropland_cover ,
-  data = test%>%filter(landmark_community == 1 & !is.na(recognised)),
+  land_docum ~ road_density + pop_density + dist_water + forest_cover + cropland ,
+  data = test%>%filter(adm1_landmark_comm == 1 & !is.na(land_docum)),
   method = "nearest",
   exact = ~ adm1_id,
   caliper = 0.1))
 
-summary(feglm(stratum_mine ~ doc_rec + road_density + pop_density + forest_cover + cropland_cover + protected | geonunit,
+summary(feglm(stratum_mine ~ land_docum + road_density + pop_density + forest_cover + cropland + protected | geonunit,
               cluster = "geonunit",
               data = match_community_df,
               family = "binomial"))
