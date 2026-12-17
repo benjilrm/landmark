@@ -1,0 +1,152 @@
+
+# Set up
+
+Load packages
+```{r}
+suppressPackageStartupMessages({
+  suppressWarnings({
+    library(tidyverse)
+    library(sf)
+    library(tmap)
+    library(readxl)
+    library(rnaturalearth)
+    library(here)
+  })})
+```
+
+Settings and universal variables
+```{r}
+knitr::opts_knit$set(root.dir = here())
+
+tmap_mode(mode = "view")
+sf_use_s2(FALSE)
+
+# define thresholds 
+maus_threshold <- 2500 # 2.5 km
+thresh_jas <- 5000 # 5 km
+
+crs = "+proj=moll"
+
+getwd()
+```
+
+
+# Determine list of ETM commodities
+
+We include any commodities listed as ETM commodities in the following datasets:
+
+Owen et al. 
+[Dataset provided](https://espace.library.uq.edu.au/view/UQ:12b9a6e) as part of [Owen et al., 2022](https://www.nature.com/articles/s41893-022-00994-6#data-availability)
+```{r}
+owen = read_excel(here("Data", "Inputs", "Mining data", "ETM commodities", "ETM_dataset_Owen_etal_Feb2022.xlsx"), sheet = 3)
+
+owen_commodities = as.vector(owen$`ETM list`)
+```
+
+Sonter et al.
+[List of ECM commodities provided](https://static-content.springer.com/esm/art%3A10.1038%2Fs41467-020-17928-5/MediaObjects/41467_2020_17928_MOESM1_ESM.pdf) as part of [Owen et al., 2022](https://www.nature.com/articles/s41467-020-17928-5#Sec13) (Supplementary Table 1)
+
+```{r}
+sonter = c("Gold", "Copper", "Silver", "Zinc", "Lead", "Iron Ore", "Nickel", "Molybdenum", "Cobalt", "Platinum", "Palladium", "Lanthanides", "Lithium", "Tin", "Tungsten", "Manganese", "Graphite", "Vanadium", "Bauxite", "Tantalum", "Chromite", "Antimony", "Titanium", "Niobium", "Zircon", "Yttrium", "Scandium", "Chromium", "Alumina", "Aluminum", "Platinum Group Metals")
+```
+
+Compare datasets
+```{r}
+#Commodities in Owen et al. but not Sonter et al.
+setdiff(owen_commodities, sonter)
+
+#Commodities in Sonter et al. but not Owen et al.
+setdiff(sonter, owen_commodities)
+
+#Commodities in both
+intersect(sonter, owen_commodities)
+```
+Generate comparison table
+```{r}
+all_commodities <- unique(c(sonter, owen_commodities))
+
+owen_sonter_comparison = data.frame(
+  commodity = all_commodities,
+  in_sonter = ifelse(all_commodities %in% sonter, 1, 0),
+  in_owen = ifelse(all_commodities %in% owen_commodities, 1, 0))%>%
+  arrange(commodity)
+```
+
+Export processed data
+```{r, eval = F}
+write.csv(owen_sonter_comparison, here("Data", "Processed data", "Mining data", "owen_sonter_commodity_comparison.csv"), row.names = F)
+owen_sonter_comparison = read.csv(here("Data/Processed data/Mining data/owen_sonter_commodity_comparison.csv"))
+```
+
+
+# USGS ECM Deposits
+
+First, import boundaries of countries that we will use for spatial joins with ECM deposits, mines, etc.
+```{r}
+countries = st_transform(ne_countries(scale = "medium"), crs)%>%select(geounit)
+```
+
+
+ECM Deposit point data Downloaded from [USGS](https://www.sciencebase.gov/catalog/item/594d3c8ee4b062508e39b332)
+
+Filter for only deposits including commodities in our list of ECM commodities. Filter out any points in the middle of the ocean.
+```{r}
+usgs_deposits = st_transform(st_read(here("Data/Inputs/Mining data/Global Distribution of Critical Minerals (USGS)/PP1802_CritMin_Shapefiles/PP1802_CritMin_pts.shp")), crs)%>%
+  filter(grepl(paste(owen_sonter_comparison$commodity, collapse = "|"), CRITICAL_M, ignore.case = T) & !grepl("Ocean", LOCATION))%>%
+  st_join(., countries, join = st_nearest_feature)
+
+usgs_countries = data.frame(table(usgs_deposits$geounit))%>%
+  rename(country = 1, usgs_deposit_points = 2)
+```
+
+Export processed dataset
+```{r, eval = F}
+st_write(usgs_deposits, here("Data/Processed data/Mining data/usgs_deposits_filtered.gpkg"), delete_dsn = T)
+```
+
+
+# ECM Mines
+
+## Point data
+Point data of mines obtained from S&P (private dataset--see [here](https://www.marketplace.spglobal.com/en/datasets/snl-metals-mining-(19))
+
+Filter for mines that are:
+- Active ("Activity_S" = "Active")
+- Operating (Development = "Operating", "Limited Production", "Advanced Production", "Preproduction")
+- Whose list of commodities produced include a commodity in our ECM commodity list above
+```{r}
+snp = st_transform(st_read(here("Data/Inputs/Mining data/S&P/MiningAssetsSHP.shp")), crs) %>%
+  filter(Activity.S == "Active" & Developmen %in% c("Operating", "Limited Production", "Advanced Production", "Preproduction"))%>%
+  filter(grepl(paste(owen_sonter_comparison$commodity, collapse = "|"), `List.of.Co`, ignore.case = T))%>%
+  filter(Developmen != "Closed")%>%
+  st_join(., countries, join = st_nearest_feature)
+```
+
+Export processed dataset
+```{r, eval = F}
+st_write(snp, here("Data/Processed data/Mining data/snp_points_filtered_active.gpkg"), delete_dsn = T)
+```
+
+## Polygons
+Polygon data of mines obtained from Maus et al.
+```{r}
+maus = st_transform(st_read(here("Data/Inputs/Mining data/Maus/Global_Mining_Polygons_v2.shp")), crs)%>%
+  mutate(maus_id = row_number())
+```
+
+The maus polygons don't have any covariates in the dataset. However, whenever possible, we still want to get the extra mines from this dataset that are not in the S&P dataset. We do this by filtering for polygons that are 1) within 2.5km of an ECM deposit point (to ensure it’s an ECM mine), and 2) at least 2.5km from the nearest S&P point (to avoid duplicates). 
+```{r, eval = F}
+maus = maus%>%
+  st_filter(., st_buffer(usgs_deposits, mine_buffer), .predicate = st_intersects)
+
+maus_near_snp = maus%>%
+  st_filter(., st_buffer(snp, mine_buffer), .predicate = st_intersects)
+
+maus_filtered = maus%>%
+  filter(!maus_id %in% maus_near_snp$maus_id)
+
+st_write(maus_filtered%>%select(geometry), here("Data/Processed data/Mining data/maus_filtered_deduplicated.gpkg"), delete_dsn = T)
+rm(maus, usgs_deposits, maus_near_snp)
+```
+
+
