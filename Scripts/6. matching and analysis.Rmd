@@ -38,6 +38,51 @@ set.seed(1236)
 ```{r}
 points = st_read("Data/Processed data/Sampling points/20261216_sampling_points_noautocor.gpkg")
 ```
+```{r}
+library(terra)
+
+buffers_vect <- vect(st_buffer(points_ll, dist = 1000))
+
+covariates <- list(
+  forest_mean = forest_rast,
+  cropland_mean = cropland_rast,
+  population_mean = pop_rast)
+
+
+buffer_means <- lapply(names(covariates), function(var) {
+
+  # Get current raster
+  rast_x <- covariates[[var]]
+
+  # Reproject buffers to raster CRS
+  buffers_x <- project(
+    buffers_vect,
+    rast_x)
+
+  # Extract area-weighted mean
+  extracted <- terra::extract(
+    rast_x,
+    buffers_x,
+    fun = mean,
+    na.rm = T,
+    exact = T)
+
+  # Rename extracted value
+  extracted <- extracted %>%
+    rename(!!var := 2)})
+
+# Combine results by buffer ID
+buffer_means = Reduce(
+  function(x, y) full_join(x, y, by = "ID"),
+  buffer_means)
+
+points <- points %>%
+  left_join(
+    buffer_means %>%
+      rename(point_id = ID),
+    by = "point_id") %>%
+  select(-point_id)
+```
 
 
 
@@ -53,30 +98,30 @@ adm1s_no_garnett = st_read(here("Data/Processed data/Study area/adm1s_filtered.g
 ```{r}
 match_all_df <- match.data(matchit(
   indigenous ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
-  data = test,
+  data = points,
   method = "nearest",
-  caliper = 0.1,
-  exact = ~ adm1_id))
+  caliper = 0.2,
+  exact = ~ geonunit))
 ```
 
 2) Recognised Indigenous vs non-Indigenous territories
 ```{r}
 match_recog_df = match.data(matchit(
   treatment_recog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
-  data = test%>%filter(!is.na(treatment_recog)),
+  data = points%>%filter(!is.na(treatment_recog)),
   method = "nearest",
-  exact = ~ adm1_id,
-  caliper = 0.1))
+  exact = ~ geonunit,
+  caliper = 0.2))
 ```
 
 3) Unrecognised Indigenous vs non-Indigenous territories
 ```{r}
 match_unrecog_df = match.data(matchit(
   treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
-  data = test%>%filter(!is.na(treatment_unrecog)),
+  data = points%>%filter(!is.na(treatment_unrecog)),
   method = "nearest",
-  exact = ~ adm1_id,
-  caliper = 0.1))
+  exact = ~ geonunit,
+  caliper = 0.2))
 ```
 
 # Descriptives
@@ -99,14 +144,14 @@ table(match_all_df$indigenous)
 
 Indigenous vs non-Indigenous
 ```{r}
-summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected + dist_water | adm1_id,
-              cluster = "adm1_id",
+summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected + dist_water | geonunit,
+              cluster = "geonunit",
               data = match_all_df,
               family = "binomial"))
 
 
-summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected+ dist_water | adm1_id, 
-              cluster = "adm1_id",
+summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected+ dist_water | geonunit, 
+              cluster = "geonunit",
               data = match_all_df%>%
                 filter(global_north == 0),
               family = "binomial"))
@@ -120,15 +165,14 @@ summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_co
 
 Recognised
 ```{r}
-summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected | adm1_id,
+summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected | geonunit,
   data = match_recog_df,
-  cluster = "adm1_id",
+  cluster = "geonunit",
   family = "binomial"))
 
 
-summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected+ dist_water | adm1_id,
+summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected+ dist_water | geonunit,
               data = match_recog_df,
-                filter(geonunit == "Chile"),
               family = "binomial"))
 ```
 
