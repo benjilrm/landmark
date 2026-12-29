@@ -17,6 +17,8 @@ suppressPackageStartupMessages({
     library(RSpectra)
     library(igraph)
     library(pbapply)
+    library(terra)
+    library(tmap)
   })})
 ```
 
@@ -28,26 +30,56 @@ knitr::opts_knit$set(root.dir = here())
 Settings and universal variables
 ```{r}
 crs = 4326
+crs_proj = 9822
 
 options(scipen=999)
 
 set.seed(1236)
+
+tmap_mode(mode = "view")
 ```
 
 # Import data
 ```{r}
-points = st_read("Data/Processed data/Sampling points/20261216_sampling_points_noautocor.gpkg")
+points = st_read("Data/Processed data/Sampling points/20261216_sampling_points_noautocor.gpkg")%>%
+  st_transform(crs_proj)
 ```
-```{r}
-library(terra)
 
-buffers_vect <- vect(st_buffer(points_ll, dist = 1000))
+
+
+Road density
+See 'processing covariate datasets' for more information
+```{r}
+road_density = rast(here("Data/Inputs/Covariates/Road density/road_density_log.tif"))
+```
+
+Population Density
+2020 [SEDAC Gridded World Population Density](https://earth.gov/ghgcenter/data-catalog/sedac-popdensity-yeargrid5yr-v4.11) downloaded from [this Data Browser](https://data.ghg.center/browseui/index.html#sedac-popdensity-yeargrid5yr-v4.11/)
+```{r}
+pop_dens = rast(here("Data/Inputs/Covariates/Population density/gpw_v4_population_density_rev11_2020_30_sec_2020.tif"))
+```
+
+Cropland
+See 'processing covariate datasets' for more information
+```{r}
+cropland_binary = rast(here("Data/Inputs/Covariates/Land cover/cropland_binary.tif"))
+```
+
+Forest
+See 'processing covariate datasets' for more information
+```{r}
+forest_binary = rast(here("Data/Inputs/Covariates/Land cover/forest_binary.tif"))
+```
+
+
+```{r}
+buffers_vect <- vect(st_buffer(points, dist = 1000))
 
 covariates <- list(
-  forest_mean = forest_rast,
-  cropland_mean = cropland_rast,
-  population_mean = pop_rast)
-
+  forest_1km = forest_binary,
+  cropland_1km = cropland_binary,
+  population_1km = pop_dens,
+  road_1km = road_density)
 
 buffer_means <- lapply(names(covariates), function(var) {
 
@@ -65,10 +97,7 @@ buffer_means <- lapply(names(covariates), function(var) {
     buffers_x,
     fun = mean,
     na.rm = T,
-    exact = T)
-
-  # Rename extracted value
-  extracted <- extracted %>%
+    exact = T)%>%
     rename(!!var := 2)})
 
 # Combine results by buffer ID
@@ -76,12 +105,12 @@ buffer_means = Reduce(
   function(x, y) full_join(x, y, by = "ID"),
   buffer_means)
 
-points <- points %>%
-  left_join(
-    buffer_means %>%
-      rename(point_id = ID),
-    by = "point_id") %>%
-  select(-point_id)
+points = points %>%
+  left_join(buffer_means %>%rename(point_id = ID), by = "point_id")%>%
+  mutate(population_1km = ifelse(is.na(population_1km), pop_density, population_1km),
+         forest_1km = ifelse(is.na(forest_1km), forest_cover, forest_1km),
+         cropland_1km = ifelse(is.na(cropland_1km), cropland, cropland_1km),
+         road_1km = ifelse(is.na(road_1km), road_density, road_1km))
 ```
 
 
@@ -97,30 +126,94 @@ adm1s_no_garnett = st_read(here("Data/Processed data/Study area/adm1s_filtered.g
 1) All mines
 ```{r}
 match_all_df <- match.data(matchit(
-  indigenous ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
+  indigenous ~ road_1km + population_1km + dist_water + forest_1km + cropland_1km + protected,
   data = points,
   method = "nearest",
   caliper = 0.2,
-  exact = ~ geonunit))
+  exact = ~ adm1_id))
 ```
+
+```{r}
+balance <- bal.tab(match_all_df, un = T)$Balance %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column("covariate")
+
+# Covariates to plot
+covariates <- c(
+  "road_1km",
+  "population_1km",
+  "dist_water",
+  "forest_1km",
+  "cropland_1km",
+  "protected"
+)
+
+# Reshape
+balance_long <- balance %>%
+  select(covariate, Diff.Un, Diff.Adj) %>%
+  pivot_longer(
+    cols = c(Diff.Un, Diff.Adj),
+    names_to = "sample",
+    values_to = "smd") %>%
+  mutate(
+    sample = recode(
+      sample,
+      Diff.Un = "Unmatched",
+      Diff.Adj = "Matched"),
+    covariate = factor(covariate, levels = rev(covariates)))%>%
+  filter(!is.na(covariate))
+
+# Plot
+ggplot(balance_long,
+       aes(x = smd, y = covariate,
+           color = sample, shape = sample)) +
+  geom_vline(xintercept = 0, linetype = "dashed",
+             color = "gray50") +
+  geom_vline(xintercept = c(-0.1, 0.1),
+             linetype = "dotted", color = "gray60") +
+  geom_point(size = 3) +
+  scale_color_manual(
+    values = c(
+      "Unmatched" = "gray60",
+      "Matched" = "#0072B2" )) +
+  scale_y_discrete(labels = c(
+    road_1km = "Road density (1 km)",
+    population_1km = "Population density (1 km)",
+    dist_water = "Distance to water",
+    forest_1km = "Forest cover (1 km)",
+    cropland_1km = "Cropland (1 km)",
+    protected = "Protected area" )) +
+  labs(
+    x = "Standardized Mean Difference",
+    y = NULL,
+    color = NULL,
+    shape = NULL,
+    title = "Covariate Balance Before and After Matching",
+    subtitle = "Six matching covariates; reference thresholds at ±0.1") +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    panel.grid.major.y = element_blank())
+```
+
 
 2) Recognised Indigenous vs non-Indigenous territories
 ```{r}
 match_recog_df = match.data(matchit(
-  treatment_recog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
+  treatment_recog ~ road_1km + population_1km + dist_water + forest_1km + cropland_1km + protected,
   data = points%>%filter(!is.na(treatment_recog)),
   method = "nearest",
-  exact = ~ geonunit,
+  exact = ~ adm1_id,
   caliper = 0.2))
 ```
 
 3) Unrecognised Indigenous vs non-Indigenous territories
 ```{r}
 match_unrecog_df = match.data(matchit(
-  treatment_unrecog ~ road_density + pop_density + dist_water + forest_cover + cropland + protected,
+  treatment_unrecog ~ road_1km + population_1km + dist_water + forest_1km + cropland_1km + protected,
   data = points%>%filter(!is.na(treatment_unrecog)),
   method = "nearest",
-  exact = ~ geonunit,
+  exact = ~ adm1_id,
   caliper = 0.2))
 ```
 
@@ -144,14 +237,14 @@ table(match_all_df$indigenous)
 
 Indigenous vs non-Indigenous
 ```{r}
-summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected + dist_water | geonunit,
-              cluster = "geonunit",
+summary(feglm(stratum_mine ~ indigenous + road_1km + population_1km + dist_water + forest_1km + cropland_1km + protected | adm1_id,
+              cluster = "adm1_id",
               data = match_all_df,
               family = "binomial"))
 
 
-summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected+ dist_water | geonunit, 
-              cluster = "geonunit",
+summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_cover + cropland + protected+ dist_water | adm1_id, 
+              cluster = "adm1_id",
               data = match_all_df%>%
                 filter(global_north == 0),
               family = "binomial"))
@@ -165,22 +258,17 @@ summary(feglm(stratum_mine ~ indigenous + road_density + pop_density + forest_co
 
 Recognised
 ```{r}
-summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected | geonunit,
+summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected | adm1_id,
   data = match_recog_df,
-  cluster = "geonunit",
+  cluster = "adm1_id",
   family = "binomial"))
-
-
-summary(feglm(stratum_mine ~ treatment_recog + road_density + pop_density + forest_cover + cropland + protected+ dist_water | geonunit,
-              data = match_recog_df,
-              family = "binomial"))
 ```
 
 Unrecognised
 ```{r}
-summary(feglm(stratum_mine ~ treatment_unrecog + road_density + pop_density + forest_cover + cropland + protected + dist_water | geonunit,
+summary(feglm(stratum_mine ~ treatment_unrecog + road_1km + population_1km + dist_water + forest_1km + cropland_1km + protected | adm1_id,
   data = match_unrecog_df,
-  cluster = "geonunit",
+  cluster = "adm1_id",
   family = "binomial"))
 ```
 
